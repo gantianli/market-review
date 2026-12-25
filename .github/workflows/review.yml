@@ -1,0 +1,46 @@
+name: Market review
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        description: Preview tests all editions without publishing
+        options: [preview, scheduled]
+  schedule:
+    - cron: '4 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: standalone-market-review
+  cancel-in-progress: false
+jobs:
+  newspaper:
+    if: github.event.repository.private == false && github.ref_name == github.event.repository.default_branch && (github.event_name == 'workflow_dispatch' || vars.ENABLE_REVIEW == 'yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Prepare system Python and check the package
+        run: |
+          /usr/bin/python3 -c "import cryptography" || sudo apt-get install -y python3-cryptography
+          /usr/bin/python3 -m unittest -q
+      - name: Test three formats without writing to the repository
+        if: inputs.mode == 'preview'
+        run: /usr/bin/python3 cloud.py --preview
+      - name: Collect feeds and build due editions
+        if: inputs.mode != 'preview'
+        run: /usr/bin/python3 cloud.py
+      - name: Save only protected output
+        if: inputs.mode != 'preview'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- sealed/queue.json
+          for name in morning evening weekly; do
+            if test -f "sealed/$name.json"; then git add -- "sealed/$name.json"; fi
+          done
+          git diff --cached --quiet || git commit -m "Refresh sealed edition data"
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
