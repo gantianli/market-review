@@ -6,7 +6,7 @@ on:
         type: choice
         required: true
         description: Preview tests all editions without publishing
-        options: [preview, scheduled]
+        options: [preview, scheduled, discord-test]
   schedule:
     - cron: '4 * * * *'
 permissions:
@@ -31,10 +31,10 @@ jobs:
         if: inputs.mode == 'preview'
         run: /usr/bin/python3 cloud.py --preview
       - name: Collect feeds and build due editions
-        if: inputs.mode != 'preview'
+        if: inputs.mode != 'preview' && inputs.mode != 'discord-test'
         run: /usr/bin/python3 cloud.py
       - name: Save only protected output
-        if: inputs.mode != 'preview'
+        if: inputs.mode != 'preview' && inputs.mode != 'discord-test'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -42,5 +42,39 @@ jobs:
           for name in morning evening weekly; do
             if test -f "sealed/$name.json"; then git add -- "sealed/$name.json"; fi
           done
+          git diff --cached --name-only > "$RUNNER_TEMP/published"
           git diff --cached --quiet || git commit -m "Refresh sealed edition data"
           git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+      - name: Notify Discord after publication or by explicit test
+        if: inputs.mode != 'preview'
+        env:
+          HOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import os, json, re, http.client
+          from pathlib import Path
+          hook = os.getenv("HOOK", "").strip()
+          if os.getenv("MODE") == "discord-test":
+              message = "Market Review · Delivery test. Your private notification channel is connected."
+          else:
+              changed = (Path(os.environ["RUNNER_TEMP"]) / "published").read_text().splitlines()
+              labels = [k.title() for k in ("morning","evening","weekly") if f"sealed/{k}.json" in changed]
+              if not labels or not hook:
+                  print("No new issue or Discord not configured.")
+                  exit(0)
+              message = "Market Review · " + " and ".join(labels) + " ready. Open your private reader and select the edition."
+          if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_.-]+", hook):
+              raise SystemExit("Check the Discord webhook secret.")
+          try:
+              conn = http.client.HTTPSConnection("discord.com", timeout=15)
+              conn.request("POST", hook.removeprefix("https://discord.com")+"?wait=true",
+                           json.dumps(dict(content=message, allowed_mentions={"parse":[]})),
+                           {"Content-Type":"application/json","User-Agent":"MarketReview/1.0"})
+              response = conn.getresponse()
+              if response.status != 200 or not json.load(response).get("id"):
+                  raise SystemExit("Discord did not confirm delivery.")
+          except Exception:
+              raise SystemExit("Could not verify Discord delivery.") from None
+          print("Discord confirmed message creation.")
+          PY
