@@ -5,6 +5,7 @@ import datetime as dt
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from sources import FRED, MARKETS, ALT
 from desk import MY, FEEDS, readfeed, run, collect, DAY
 from html import escape
 
@@ -69,6 +70,13 @@ def build(raw,now,editions,out):
             html=next(Path(tmp).glob('*.html')).read_text()
             data=json.loads(next(Path(tmp).glob('*-'+ed+'.json')).read_text())
             if len(data['rows'])<5:raise RuntimeError('Insufficient data')
+            macro=['CPIAUCNS','UNRATE','PAYEMS']
+            print('Usable series:',len(data['rows']),'of',len(FRED)+len(MARKETS)-len(ALT),'• macro data available:',[m for m in macro if m in data['rows']])
+            gaps=[escape(k) for k in data['notes'] if 'feed unavailable' in k]
+            if gaps:
+                html=html.replace('</nav>','</nav><p><b>Coverage note</b> · '+ ' · '.join(gaps)+'. See dated figures in Rates &amp; economy.</p>',1)
+            if os.environ.get('INITIAL_SAMPLE')=='yes':
+                html=html.replace('<nav>', '<p><b>Launch sample</b> · Generated on demand outside the regular schedule.</p><nav>',1)
             blocks=[seal(html)]
             if ed!='weekly':
                 blocks.extend(state['pending'])
@@ -88,6 +96,9 @@ def main():
     if preview:
         jobs=['morning','evening','weekly']
         out=Path('preview')
+    elif os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and not jobs and not any(out.glob('*.json')):
+        jobs=['morning','weekly']
+        os.environ['INITIAL_SAMPLE']='yes'
     raw=collect(now,not jobs)
     build(raw,dt.datetime.now(MY),jobs,out)
 if __name__=='__main__':main()
